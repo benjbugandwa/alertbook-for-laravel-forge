@@ -135,15 +135,15 @@
             </div>
         </x-ui-card>
 
-        <div id="chart-data" class="hidden" data-payload="{{ json_encode($chart) }}"></div>
-
-        <div x-data="dashboardCharts(@js($chart))" x-init="init()"
-            x-on:livewire:navigated.window="rebuild(@js($chart))"
-            class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div
+            x-data="dashboardCharts(@js($chart), @js(config('services.carto.basemap_api_key')))"
+            x-on:dashboard-charts-updated.window="rebuild($event.detail.chart)"
+            class="grid grid-cols-1 lg:grid-cols-2 gap-4"
+        >
             <x-ui-card class="lg:col-span-2">
                 <div class="font-semibold">Évolution des alertes ({{ $days }} jours)</div>
-                <div class="mt-3">
-                    <canvas id="chartEvolution" height="80"></canvas>
+                <div class="mt-3 relative h-64" wire:ignore>
+                    <canvas id="chartEvolution"></canvas>
                 </div>
             </x-ui-card>
 
@@ -153,30 +153,30 @@
                     <span class="font-semibold text-gray-900">{{ number_format($chart['byStatus']['validatedPercentage'] ?? 0, 1) }}%</span>
                     validées ({{ $chart['byStatus']['validated'] ?? 0 }} sur {{ $chart['byStatus']['total'] ?? 0 }} alertes enregistrées)
                 </div>
-                <div class="mt-3">
-                    <canvas id="chartStatus" height="200"></canvas>
+                <div class="mt-3 relative h-72" wire:ignore>
+                    <canvas id="chartStatus"></canvas>
                 </div>
             </x-ui-card>
 
             <x-ui-card>
                 <div class="font-semibold">Alertes par type d'évènement</div>
-                <div class="mt-3">
-                    <canvas id="chartEventType" height="200"></canvas>
+                <div class="mt-3 relative h-72" wire:ignore>
+                    <canvas id="chartEventType"></canvas>
                 </div>
             </x-ui-card>
 
             <x-ui-card class="lg:col-span-2">
                 <div class="font-semibold">Alertes par organisation</div>
                 <div class="mt-1 text-sm text-gray-600">Incidents rapportés, validés et en attente, sur la période affichée.</div>
-                <div class="mt-3">
-                    <canvas id="chartOrganisation" height="110"></canvas>
+                <div class="mt-3 relative h-72" wire:ignore>
+                    <canvas id="chartOrganisation"></canvas>
                 </div>
             </x-ui-card>
 
             <x-ui-card class="lg:col-span-2">
                 <div class="font-semibold">Alertes par province</div>
-                <div class="mt-3">
-                    <canvas id="chartProvince" height="90"></canvas>
+                <div class="mt-3 relative h-64" wire:ignore>
+                    <canvas id="chartProvince"></canvas>
                 </div>
 
                 <div class="mt-4 overflow-hidden rounded-xl border border-gray-200">
@@ -265,498 +265,597 @@
                 </div>
             </x-ui-card>
         </div>
+    </div>
 
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2"></script>
-    <script>
-        function dashboardCharts(payload) {
-            return {
-                payload,
-                charts: {
-                    evolution: null,
-                    status: null,
-                    eventType: null,
-                    organisation: null,
-                    province: null,
-                },
-                map: null,
-                territoryBoundaryLayer: null,
-                territoryGeoJsonData: null,
-                bubblesLayer: null,
+    @assets
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+        <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+        <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2"></script>
+        <script>
+            window.dashboardCharts = function (initialPayload, cartoBasemapApiKey = null) {
+                const CANVAS_IDS = [
+                    'chartEvolution',
+                    'chartStatus',
+                    'chartEventType',
+                    'chartOrganisation',
+                    'chartProvince',
+                ];
 
-                init() {
-                    this.buildAll(this.payload);
-                    this.initMap();
+                return {
+                    payload: initialPayload || {},
+                    cartoBasemapApiKey,
+                    charts: {
+                        evolution: null,
+                        status: null,
+                        eventType: null,
+                        organisation: null,
+                        province: null,
+                    },
+                    map: null,
+                    territoryBoundaryLayer: null,
+                    territoryGeoJsonData: null,
+                    bubblesLayer: null,
+                    isDestroyed: false,
 
-                    document.addEventListener('livewire:initialized', () => {
-                        Livewire.hook('commit', ({ succeed }) => {
-                            succeed(() => {
-                                setTimeout(() => {
-                                    const el = document.getElementById('chart-data');
-                                    if (el && el.dataset.payload) {
-                                        const newData = JSON.parse(el.dataset.payload);
-                                        if (JSON.stringify(this.payload) !== JSON.stringify(newData)) {
-                                            this.rebuild(newData);
-                                        }
-                                    }
-                                }, 50);
+                    init() {
+                        this.isDestroyed = false;
+                        this.$nextTick(() => {
+                            this.whenReady(() => typeof window.Chart !== 'undefined', () => {
+                                if (!this.isDestroyed) {
+                                    this.buildAll(this.payload);
+                                }
+                            });
+
+                            this.whenReady(() => typeof window.L !== 'undefined', () => {
+                                if (!this.isDestroyed) {
+                                    this.initMap();
+                                }
                             });
                         });
-                    });
-                },
+                    },
 
-                rebuild(newPayload) {
-                    this.payload = newPayload;
-                    this.destroyAll();
-                    this.buildAll(this.payload);
-                    this.renderTerritoryBoundaryLayer();
-                    this.renderTerritoryMap();
-                },
+                    destroy() {
+                        this.isDestroyed = true;
+                        this.destroyAll();
+                        if (this.map) {
+                            this.map.remove();
+                            this.map = null;
+                        }
+                        this.territoryBoundaryLayer = null;
+                        this.bubblesLayer = null;
+                    },
 
-                destroyAll() {
-                    Object.values(this.charts).forEach(ch => {
-                        if (ch) ch.destroy();
-                    });
-                    this.charts.evolution = this.charts.status = this.charts.eventType = this.charts.organisation = this.charts.province = null;
-                },
+                    whenReady(check, callback, attempt = 0) {
+                        if (this.isDestroyed) return;
+                        if (check()) {
+                            callback();
+                            return;
+                        }
+                        if (attempt >= 40) return;
+                        setTimeout(() => this.whenReady(check, callback, attempt + 1), 100);
+                    },
 
-                buildAll(p) {
-                    const ctxEvo = document.getElementById('chartEvolution');
-                    const ctxStatus = document.getElementById('chartStatus');
-                    const ctxEventType = document.getElementById('chartEventType');
-                    const ctxOrg = document.getElementById('chartOrganisation');
-                    const ctxProv = document.getElementById('chartProvince');
+                    rebuild(newPayload) {
+                        if (this.isDestroyed || !newPayload) return;
+                        this.payload = newPayload;
 
-                    if (!ctxEvo || !ctxStatus || !ctxEventType || !ctxOrg || !ctxProv) return;
+                        this.whenReady(() => typeof window.Chart !== 'undefined', () => {
+                            if (!this.isDestroyed) {
+                                this.buildAll(this.payload);
+                            }
+                        });
 
-                    const gridColor = 'rgba(17, 24, 39, 0.08)';
-                    const tickColor = 'rgba(17, 24, 39, 0.55)';
-                    const borderColor = 'rgba(17, 24, 39, 0.10)';
-                    const commonTooltip = {
-                        enabled: true,
-                        backgroundColor: 'rgba(17, 24, 39, 0.95)',
-                        titleColor: '#fff',
-                        bodyColor: '#fff',
-                        padding: 12,
-                        cornerRadius: 6,
-                        displayColors: true,
-                    };
-                    const commonScales = {
-                        x: {
-                            grid: { color: gridColor },
-                            ticks: { color: tickColor, maxTicksLimit: 8 },
-                            border: { color: borderColor },
-                        },
-                        y: {
-                            grid: { color: gridColor },
-                            ticks: { color: tickColor, precision: 0 },
-                            border: { color: borderColor },
-                            beginAtZero: true,
-                        },
-                    };
+                        if (this.map) {
+                            this.renderTerritoryBoundaryLayer();
+                            this.renderTerritoryMap();
+                        } else {
+                            this.whenReady(() => typeof window.L !== 'undefined', () => {
+                                if (!this.isDestroyed) {
+                                    this.initMap();
+                                }
+                            });
+                        }
+                    },
 
-                    this.charts.evolution = new Chart(ctxEvo, {
-                        type: 'line',
-                        data: {
-                            labels: p.evolution.labels,
-                            datasets: [{
-                                label: 'Alertes',
-                                data: p.evolution.data,
-                                borderColor: '#2563eb',
-                                backgroundColor: 'rgba(37, 99, 235, 0.12)',
-                                fill: true,
-                                tension: 0.25,
-                                pointRadius: 2,
-                                pointHoverRadius: 5,
-                            }],
-                        },
-                        options: {
-                            responsive: true,
-                            interaction: { mode: 'index', intersect: false },
-                            plugins: {
-                                legend: { display: false },
-                                tooltip: commonTooltip,
-                                datalabels: {
-                                    color: tickColor,
-                                    align: 'top',
-                                    anchor: 'end',
-                                    formatter: v => v ? v : '',
-                                    font: { size: 10, weight: '600' },
-                                },
+                    destroyAll() {
+                        Object.keys(this.charts).forEach(key => {
+                            if (this.charts[key]) {
+                                try {
+                                    this.charts[key].destroy();
+                                } catch (error) {
+                                    console.warn('Erreur lors de la destruction du graphique :', key, error);
+                                }
+                                this.charts[key] = null;
+                            }
+                        });
+
+                        if (typeof window.Chart !== 'undefined' && typeof window.Chart.getChart === 'function') {
+                            CANVAS_IDS.forEach(id => {
+                                const existing = window.Chart.getChart(id);
+                                if (existing) {
+                                    try {
+                                        existing.destroy();
+                                    } catch (error) {
+                                        console.warn('Erreur lors du nettoyage du canvas :', id, error);
+                                    }
+                                }
+                            });
+                        }
+                    },
+
+                    createChart(key, canvasId, config) {
+                        const canvas = document.getElementById(canvasId);
+                        if (!canvas) return;
+
+                        if (typeof window.Chart.getChart === 'function') {
+                            const existing = window.Chart.getChart(canvas);
+                            if (existing) {
+                                existing.destroy();
+                            }
+                        }
+
+                        try {
+                            this.charts[key] = new window.Chart(canvas, config);
+                        } catch (error) {
+                            console.error(`Impossible de rendre le graphique ${canvasId}:`, error);
+                        }
+                    },
+
+                    buildAll(p) {
+                        if (typeof window.Chart === 'undefined' || !p) return;
+
+                        this.destroyAll();
+
+                        const dataLabelsPlugins = typeof window.ChartDataLabels !== 'undefined'
+                            ? [window.ChartDataLabels]
+                            : [];
+                        const gridColor = 'rgba(17, 24, 39, 0.08)';
+                        const tickColor = 'rgba(17, 24, 39, 0.55)';
+                        const borderColor = 'rgba(17, 24, 39, 0.10)';
+                        const commonTooltip = {
+                            enabled: true,
+                            backgroundColor: 'rgba(17, 24, 39, 0.95)',
+                            titleColor: '#fff',
+                            bodyColor: '#fff',
+                            padding: 12,
+                            cornerRadius: 6,
+                            displayColors: true,
+                        };
+                        const commonScales = {
+                            x: {
+                                grid: { color: gridColor },
+                                ticks: { color: tickColor, maxTicksLimit: 8 },
+                                border: { color: borderColor },
                             },
-                            scales: commonScales,
-                        },
-                        plugins: [ChartDataLabels],
-                    });
+                            y: {
+                                grid: { color: gridColor },
+                                ticks: { color: tickColor, precision: 0 },
+                                border: { color: borderColor },
+                                beginAtZero: true,
+                            },
+                        };
 
-                    const statusTotal = (p.byStatus.data || []).reduce((a, b) => a + b, 0);
-                    this.charts.status = new Chart(ctxStatus, {
-                        type: 'doughnut',
-                        data: {
-                            labels: p.byStatus.labels,
-                            datasets: [{
-                                data: p.byStatus.data,
-                                backgroundColor: ['#16a34a', '#e5e7eb'],
-                                borderColor: '#fff',
-                                borderWidth: 2,
-                                hoverOffset: 6,
-                                cutout: '68%',
-                            }],
-                        },
-                        options: {
-                            responsive: true,
-                            plugins: {
-                                legend: {
-                                    position: 'bottom',
-                                    labels: { color: tickColor, boxWidth: 10, boxHeight: 10, usePointStyle: true },
+                        const evolution = p.evolution || { labels: [], data: [] };
+                        this.createChart('evolution', 'chartEvolution', {
+                            type: 'line',
+                            data: {
+                                labels: evolution.labels || [],
+                                datasets: [{
+                                    label: 'Alertes',
+                                    data: evolution.data || [],
+                                    borderColor: '#2563eb',
+                                    backgroundColor: 'rgba(37, 99, 235, 0.12)',
+                                    fill: true,
+                                    tension: 0.25,
+                                    pointRadius: 2,
+                                    pointHoverRadius: 5,
+                                }],
+                            },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                interaction: { mode: 'index', intersect: false },
+                                plugins: {
+                                    legend: { display: false },
+                                    tooltip: commonTooltip,
+                                    datalabels: {
+                                        color: tickColor,
+                                        align: 'top',
+                                        anchor: 'end',
+                                        formatter: v => v ? v : '',
+                                        font: { size: 10, weight: '600' },
+                                    },
                                 },
-                                tooltip: {
-                                    ...commonTooltip,
-                                    callbacks: {
-                                        label: ctx => {
-                                            const v = ctx.raw || 0;
-                                            const pct = statusTotal ? Math.round((v / statusTotal) * 100) : 0;
-                                            return ` ${ctx.label}: ${v} (${pct}%)`;
+                                scales: commonScales,
+                            },
+                            plugins: dataLabelsPlugins,
+                        });
+
+                        const byStatus = p.byStatus || { labels: [], data: [] };
+                        const statusTotal = (byStatus.data || []).reduce((a, b) => a + Number(b || 0), 0);
+                        this.createChart('status', 'chartStatus', {
+                            type: 'doughnut',
+                            data: {
+                                labels: byStatus.labels || [],
+                                datasets: [{
+                                    data: byStatus.data || [],
+                                    backgroundColor: ['#16a34a', '#e5e7eb'],
+                                    borderColor: '#fff',
+                                    borderWidth: 2,
+                                    hoverOffset: 6,
+                                    cutout: '68%',
+                                }],
+                            },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                plugins: {
+                                    legend: {
+                                        position: 'bottom',
+                                        labels: { color: tickColor, boxWidth: 10, boxHeight: 10, usePointStyle: true },
+                                    },
+                                    tooltip: {
+                                        ...commonTooltip,
+                                        callbacks: {
+                                            label: ctx => {
+                                                const v = ctx.raw || 0;
+                                                const pct = statusTotal ? Math.round((v / statusTotal) * 100) : 0;
+                                                return ` ${ctx.label}: ${v} (${pct}%)`;
+                                            },
+                                        },
+                                    },
+                                    datalabels: {
+                                        color: ctx => ctx.dataIndex === 0 ? '#fff' : '#374151',
+                                        font: { weight: '700', size: 11 },
+                                        formatter: value => {
+                                            if (!statusTotal) return '';
+                                            const pct = Math.round((value / statusTotal) * 100);
+                                            return pct >= 6 ? `${pct}%` : '';
                                         },
                                     },
                                 },
-                                datalabels: {
-                                    color: ctx => ctx.dataIndex === 0 ? '#fff' : '#374151',
-                                    font: { weight: '700', size: 11 },
-                                    formatter: value => {
-                                        if (!statusTotal) return '';
-                                        const pct = Math.round((value / statusTotal) * 100);
-                                        return pct >= 6 ? `${pct}%` : '';
+                            },
+                            plugins: dataLabelsPlugins,
+                        });
+
+                        const byEventType = p.byEventType || { labels: [], data: [] };
+                        this.createChart('eventType', 'chartEventType', {
+                            type: 'bar',
+                            data: {
+                                labels: byEventType.labels || [],
+                                datasets: [{
+                                    label: 'Alertes',
+                                    data: byEventType.data || [],
+                                    backgroundColor: 'rgba(239, 68, 68, 0.85)',
+                                    borderRadius: 4,
+                                    maxBarThickness: 24,
+                                }],
+                            },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                indexAxis: 'y',
+                                interaction: { mode: 'index', intersect: false },
+                                plugins: {
+                                    legend: { display: false },
+                                    tooltip: { ...commonTooltip, callbacks: { label: ctx => ` Alertes: ${ctx.raw ?? 0}` } },
+                                    datalabels: {
+                                        color: tickColor,
+                                        anchor: 'end',
+                                        align: 'end',
+                                        offset: 4,
+                                        font: { size: 10, weight: '700' },
+                                        formatter: v => v ? v : '',
                                     },
                                 },
-                            },
-                        },
-                        plugins: [ChartDataLabels],
-                    });
-
-                    this.charts.eventType = new Chart(ctxEventType, {
-                        type: 'bar',
-                        data: {
-                            labels: p.byEventType.labels,
-                            datasets: [{
-                                label: 'Alertes',
-                                data: p.byEventType.data,
-                                backgroundColor: 'rgba(239, 68, 68, 0.85)',
-                                borderRadius: 4,
-                                maxBarThickness: 24,
-                            }],
-                        },
-                        options: {
-                            responsive: true,
-                            indexAxis: 'y',
-                            interaction: { mode: 'index', intersect: false },
-                            plugins: {
-                                legend: { display: false },
-                                tooltip: { ...commonTooltip, callbacks: { label: ctx => ` Alertes: ${ctx.raw ?? 0}` } },
-                                datalabels: {
-                                    color: tickColor,
-                                    anchor: 'end',
-                                    align: 'end',
-                                    offset: 4,
-                                    font: { size: 10, weight: '700' },
-                                    formatter: v => v ? v : '',
+                                scales: {
+                                    x: { grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 }, border: { color: borderColor }, beginAtZero: true },
+                                    y: { grid: { display: false }, ticks: { color: tickColor, font: { size: 10 } }, border: { color: borderColor } },
                                 },
                             },
-                            scales: {
-                                x: { grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 }, border: { color: borderColor }, beginAtZero: true },
-                                y: { grid: { display: false }, ticks: { color: tickColor, font: { size: 10 } }, border: { color: borderColor } },
-                            },
-                        },
-                        plugins: [ChartDataLabels],
-                    });
+                            plugins: dataLabelsPlugins,
+                        });
 
-                    this.charts.organisation = new Chart(ctxOrg, {
-                        type: 'bar',
-                        data: {
-                            labels: p.byOrganisation.labels,
-                            datasets: [
-                                {
-                                    label: 'Validées',
-                                    data: p.byOrganisation.validated,
-                                    backgroundColor: 'rgba(22, 163, 74, 0.82)',
-                                    borderRadius: 4,
-                                    maxBarThickness: 26,
-                                },
-                                {
-                                    label: 'En attente',
-                                    data: p.byOrganisation.pending,
-                                    backgroundColor: 'rgba(245, 158, 11, 0.82)',
-                                    borderRadius: 4,
-                                    maxBarThickness: 26,
-                                },
-                            ],
-                        },
-                        options: {
-                            responsive: true,
-                            interaction: { mode: 'index', intersect: false },
-                            plugins: {
-                                legend: {
-                                    position: 'bottom',
-                                    labels: { color: tickColor, boxWidth: 10, boxHeight: 10, usePointStyle: true },
-                                },
-                                tooltip: commonTooltip,
-                                datalabels: {
-                                    color: tickColor,
-                                    anchor: 'end',
-                                    align: 'end',
-                                    formatter: v => v ? v : '',
-                                    font: { size: 10, weight: '700' },
-                                },
+                        const byOrganisation = p.byOrganisation || { labels: [], validated: [], pending: [] };
+                        this.createChart('organisation', 'chartOrganisation', {
+                            type: 'bar',
+                            data: {
+                                labels: byOrganisation.labels || [],
+                                datasets: [
+                                    {
+                                        label: 'Validées',
+                                        data: byOrganisation.validated || [],
+                                        backgroundColor: 'rgba(22, 163, 74, 0.82)',
+                                        borderRadius: 4,
+                                        maxBarThickness: 26,
+                                    },
+                                    {
+                                        label: 'En attente',
+                                        data: byOrganisation.pending || [],
+                                        backgroundColor: 'rgba(245, 158, 11, 0.82)',
+                                        borderRadius: 4,
+                                        maxBarThickness: 26,
+                                    },
+                                ],
                             },
-                            scales: {
-                                x: { stacked: true, grid: { display: false }, ticks: { color: tickColor }, border: { color: borderColor } },
-                                y: { stacked: true, grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 }, border: { color: borderColor }, beginAtZero: true },
-                            },
-                        },
-                        plugins: [ChartDataLabels],
-                    });
-
-                    this.charts.province = new Chart(ctxProv, {
-                        type: 'bar',
-                        data: {
-                            labels: p.byProvince.labels,
-                            datasets: [{
-                                label: 'Alertes',
-                                data: p.byProvince.data,
-                                backgroundColor: 'rgba(37, 99, 235, 0.85)',
-                                borderRadius: 10,
-                                maxBarThickness: 38,
-                            }],
-                        },
-                        options: {
-                            responsive: true,
-                            interaction: { mode: 'index', intersect: false },
-                            plugins: {
-                                legend: { display: false },
-                                tooltip: { ...commonTooltip, callbacks: { label: ctx => `Alertes: ${ctx.raw ?? 0}` } },
-                                datalabels: {
-                                    color: tickColor,
-                                    anchor: 'end',
-                                    align: 'end',
-                                    offset: 2,
-                                    font: { size: 10, weight: '700' },
-                                    formatter: v => v ? v : '',
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                interaction: { mode: 'index', intersect: false },
+                                plugins: {
+                                    legend: {
+                                        position: 'bottom',
+                                        labels: { color: tickColor, boxWidth: 10, boxHeight: 10, usePointStyle: true },
+                                    },
+                                    tooltip: commonTooltip,
+                                    datalabels: {
+                                        color: tickColor,
+                                        anchor: 'end',
+                                        align: 'end',
+                                        formatter: v => v ? v : '',
+                                        font: { size: 10, weight: '700' },
+                                    },
+                                },
+                                scales: {
+                                    x: { stacked: true, grid: { display: false }, ticks: { color: tickColor }, border: { color: borderColor } },
+                                    y: { stacked: true, grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 }, border: { color: borderColor }, beginAtZero: true },
                                 },
                             },
-                            scales: {
-                                x: { grid: { display: false }, ticks: { color: tickColor }, border: { color: borderColor } },
-                                y: { grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 }, border: { color: borderColor }, beginAtZero: true },
+                            plugins: dataLabelsPlugins,
+                        });
+
+                        const byProvince = p.byProvince || { labels: [], data: [] };
+                        this.createChart('province', 'chartProvince', {
+                            type: 'bar',
+                            data: {
+                                labels: byProvince.labels || [],
+                                datasets: [{
+                                    label: 'Alertes',
+                                    data: byProvince.data || [],
+                                    backgroundColor: 'rgba(37, 99, 235, 0.85)',
+                                    borderRadius: 10,
+                                    maxBarThickness: 38,
+                                }],
                             },
-                        },
-                        plugins: [ChartDataLabels],
-                    });
-                },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                interaction: { mode: 'index', intersect: false },
+                                plugins: {
+                                    legend: { display: false },
+                                    tooltip: { ...commonTooltip, callbacks: { label: ctx => `Alertes: ${ctx.raw ?? 0}` } },
+                                    datalabels: {
+                                        color: tickColor,
+                                        anchor: 'end',
+                                        align: 'end',
+                                        offset: 2,
+                                        font: { size: 10, weight: '700' },
+                                        formatter: v => v ? v : '',
+                                    },
+                                },
+                                scales: {
+                                    x: { grid: { display: false }, ticks: { color: tickColor }, border: { color: borderColor } },
+                                    y: { grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 }, border: { color: borderColor }, beginAtZero: true },
+                                },
+                            },
+                            plugins: dataLabelsPlugins,
+                        });
+                    },
 
-                initMap() {
-                    const mapContainer = document.getElementById('mapTerritories');
-                    if (!mapContainer) return;
+                    initMap() {
+                        if (typeof window.L === 'undefined') return;
+                        const mapContainer = document.getElementById('mapTerritories');
+                        if (!mapContainer) return;
 
-                    if (this.map) {
-                        this.map.remove();
-                    }
-
-                    this.map = L.map('mapTerritories', {
-                        zoomControl: true,
-                        scrollWheelZoom: true,
-                    }).setView([-4.0383, 21.7587], 5);
-
-                    const cartoBasemapApiKey = @js(config('services.carto.basemap_api_key'));
-
-                    L.tileLayer(
-                        `https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoBasemapApiKey)}`,
-                        {
-                            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, &copy; <a href="https://carto.com/attributions">CARTO</a>',
-                            subdomains: 'abcd',
-                            maxZoom: 20,
+                        if (this.map) {
+                            this.map.remove();
+                            this.map = null;
                         }
-                    ).addTo(this.map);
 
-                    this.bubblesLayer = L.layerGroup().addTo(this.map);
+                        if (mapContainer._leaflet_id) {
+                            delete mapContainer._leaflet_id;
+                        }
 
-                    fetch('/cod_admin2_em.geojson')
-                        .then(response => response.json())
-                        .then(data => {
-                            this.territoryGeoJsonData = data;
-                            this.renderTerritoryBoundaryLayer();
-                            this.renderTerritoryMap();
-                        })
-                        .catch(error => console.warn('Impossible de charger les limites des territoires.', error));
+                        this.map = window.L.map('mapTerritories', {
+                            zoomControl: true,
+                            scrollWheelZoom: true,
+                        }).setView([-4.0383, 21.7587], 5);
 
-                    this.renderTerritoryMap();
-                    setTimeout(() => this.map.invalidateSize(), 100);
-                },
+                        const keyParam = this.cartoBasemapApiKey
+                            ? `?key=${encodeURIComponent(this.cartoBasemapApiKey)}`
+                            : '';
 
-                getTerritoryColor(count, max) {
-                    if (!count) return '#cbd5e1';
-                    const ratio = max > 0 ? count / max : 0;
-                    if (ratio >= 0.66) return '#dc2626';
-                    if (ratio >= 0.33) return '#f59e0b';
-                    return '#2563eb';
-                },
+                        window.L.tileLayer(
+                            `https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png${keyParam}`,
+                            {
+                                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, &copy; <a href="https://carto.com/attributions">CARTO</a>',
+                                subdomains: 'abcd',
+                                maxZoom: 20,
+                            }
+                        ).addTo(this.map);
 
-                getTerritoryRadius(count, max) {
-                    if (!count) return 8;
-                    const ratio = max > 0 ? Math.sqrt(count / max) : 0;
-                    return Math.max(10, Math.round(10 + (ratio * 28)));
-                },
+                        this.bubblesLayer = window.L.layerGroup().addTo(this.map);
 
-                renderTerritoryBoundaryLayer() {
-                    if (!this.map || !this.territoryGeoJsonData) return;
+                        fetch('/cod_admin2_em.geojson')
+                            .then(response => response.json())
+                            .then(data => {
+                                if (this.isDestroyed || !this.map) return;
+                                this.territoryGeoJsonData = data;
+                                this.renderTerritoryBoundaryLayer();
+                                this.renderTerritoryMap();
+                            })
+                            .catch(error => console.warn('Impossible de charger les limites des territoires.', error));
 
-                    if (this.territoryBoundaryLayer) {
-                        this.map.removeLayer(this.territoryBoundaryLayer);
-                    }
+                        this.renderTerritoryMap();
+                        setTimeout(() => this.map?.invalidateSize(), 100);
+                    },
 
-                    const territoryMap = this.payload.territoryMap || {};
-                    const pointCodes = new Set((territoryMap.points || []).map(territory => territory.code_territoire));
-                    const scope = this.payload.scope || {};
-                    const features = (this.territoryGeoJsonData.features || []).filter(feature => {
-                        const properties = feature.properties || {};
-                        if (scope.code_territoire) return properties.adm2_pcode === scope.code_territoire;
-                        if (scope.code_province) return properties.adm1_pcode === scope.code_province;
-                        return true;
-                    });
+                    getTerritoryColor(count, max) {
+                        if (!count) return '#cbd5e1';
+                        const ratio = max > 0 ? count / max : 0;
+                        if (ratio >= 0.66) return '#dc2626';
+                        if (ratio >= 0.33) return '#f59e0b';
+                        return '#2563eb';
+                    },
 
-                    this.territoryBoundaryLayer = L.geoJSON({
-                        ...this.territoryGeoJsonData,
-                        features,
-                    }, {
-                        pane: 'overlayPane',
-                        style: feature => {
-                            const code = feature.properties?.adm2_pcode;
-                            const isHighlighted = pointCodes.has(code);
-                            return {
-                                color: isHighlighted ? '#60a5fa' : '#cbd5e1',
-                                weight: isHighlighted ? 3.5 : 1,
-                                opacity: isHighlighted ? 0.95 : 0.45,
-                                fillColor: isHighlighted ? '#dbeafe' : '#ffffff',
-                                fillOpacity: isHighlighted ? 0.16 : 0.02,
-                                dashArray: isHighlighted ? null : '4 4',
-                            };
-                        },
-                        onEachFeature: (feature, layer) => {
-                            const code = feature.properties?.adm2_pcode;
-                            layer.on({
+                    getTerritoryRadius(count, max) {
+                        if (!count) return 8;
+                        const ratio = max > 0 ? Math.sqrt(count / max) : 0;
+                        return Math.max(10, Math.round(10 + (ratio * 28)));
+                    },
+
+                    renderTerritoryBoundaryLayer() {
+                        if (!this.map || !this.territoryGeoJsonData || typeof window.L === 'undefined') return;
+
+                        if (this.territoryBoundaryLayer) {
+                            this.map.removeLayer(this.territoryBoundaryLayer);
+                        }
+
+                        const territoryMap = this.payload.territoryMap || {};
+                        const pointCodes = new Set((territoryMap.points || []).map(territory => territory.code_territoire));
+                        const scope = this.payload.scope || {};
+                        const features = (this.territoryGeoJsonData.features || []).filter(feature => {
+                            const properties = feature.properties || {};
+                            if (scope.code_territoire) return properties.adm2_pcode === scope.code_territoire;
+                            if (scope.code_province) return properties.adm1_pcode === scope.code_province;
+                            return true;
+                        });
+
+                        this.territoryBoundaryLayer = window.L.geoJSON({
+                            ...this.territoryGeoJsonData,
+                            features,
+                        }, {
+                            pane: 'overlayPane',
+                            style: feature => {
+                                const code = feature.properties?.adm2_pcode;
+                                const isHighlighted = pointCodes.has(code);
+                                return {
+                                    color: isHighlighted ? '#60a5fa' : '#cbd5e1',
+                                    weight: isHighlighted ? 3.5 : 1,
+                                    opacity: isHighlighted ? 0.95 : 0.45,
+                                    fillColor: isHighlighted ? '#dbeafe' : '#ffffff',
+                                    fillOpacity: isHighlighted ? 0.16 : 0.02,
+                                    dashArray: isHighlighted ? null : '4 4',
+                                };
+                            },
+                            onEachFeature: (feature, layer) => {
+                                const code = feature.properties?.adm2_pcode;
+                                layer.on({
+                                    mouseover: event => {
+                                        event.target.setStyle({
+                                            color: pointCodes.has(code) ? '#0284c7' : '#93c5fd',
+                                            weight: pointCodes.has(code) ? 5 : 2,
+                                            opacity: 1,
+                                            fillOpacity: pointCodes.has(code) ? 0.22 : 0.06,
+                                        });
+                                    },
+                                    mouseout: event => this.territoryBoundaryLayer?.resetStyle(event.target),
+                                });
+                            },
+                        }).addTo(this.map);
+
+                        if (this.bubblesLayer) {
+                            this.bubblesLayer.eachLayer(layer => layer.bringToFront?.());
+                        }
+                    },
+
+                    renderTerritoryMap() {
+                        if (!this.map || !this.bubblesLayer || typeof window.L === 'undefined') return;
+
+                        const territoryMap = this.payload.territoryMap || {};
+                        const points = territoryMap.points || [];
+                        const max = territoryMap.max || 0;
+                        const emptyEl = document.getElementById('territoryMapEmpty');
+
+                        this.bubblesLayer.clearLayers();
+
+                        if (emptyEl) {
+                            emptyEl.classList.toggle('hidden', points.length > 0);
+                        }
+
+                        if (!points.length) {
+                            this.map.setView([-4.0383, 21.7587], 5);
+                            return;
+                        }
+
+                        const bounds = [];
+                        points.forEach(territory => {
+                            const lat = Number(territory.latitude);
+                            const lon = Number(territory.longitude);
+                            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+
+                            const count = Number(territory.total || 0);
+                            const marker = window.L.circleMarker([lat, lon], {
+                                radius: this.getTerritoryRadius(count, max),
+                                color: '#93c5fd',
+                                weight: 4,
+                                fillColor: this.getTerritoryColor(count, max),
+                                fillOpacity: 0.72,
+                                opacity: 1,
+                            }).addTo(this.bubblesLayer);
+
+                            marker.on({
                                 mouseover: event => {
-                                    event.target.setStyle({
-                                        color: pointCodes.has(code) ? '#0284c7' : '#93c5fd',
-                                        weight: pointCodes.has(code) ? 5 : 2,
-                                        opacity: 1,
-                                        fillOpacity: pointCodes.has(code) ? 0.22 : 0.06,
-                                    });
+                                    event.target.setStyle({ fillOpacity: 0.95, color: '#38bdf8', weight: 6 });
+                                    event.target.bringToFront();
                                 },
-                                mouseout: event => this.territoryBoundaryLayer.resetStyle(event.target),
+                                mouseout: event => {
+                                    event.target.setStyle({ color: '#93c5fd', fillOpacity: 0.72, weight: 4 });
+                                },
                             });
-                        },
-                    }).addTo(this.map);
 
-                    if (this.bubblesLayer) {
-                        this.bubblesLayer.eachLayer(layer => layer.bringToFront?.());
-                    }
-                },
+                            marker.bindTooltip(this.territoryTooltip(territory), {
+                                sticky: true,
+                                className: 'territory-map-tooltip',
+                                opacity: 1,
+                            });
 
-                renderTerritoryMap() {
-                    if (!this.map || !this.bubblesLayer) return;
-
-                    const territoryMap = this.payload.territoryMap || {};
-                    const points = territoryMap.points || [];
-                    const max = territoryMap.max || 0;
-                    const emptyEl = document.getElementById('territoryMapEmpty');
-
-                    this.bubblesLayer.clearLayers();
-
-                    if (emptyEl) {
-                        emptyEl.classList.toggle('hidden', points.length > 0);
-                    }
-
-                    if (!points.length) {
-                        this.map.setView([-4.0383, 21.7587], 5);
-                        return;
-                    }
-
-                    const bounds = [];
-                    points.forEach(territory => {
-                        const lat = Number(territory.latitude);
-                        const lon = Number(territory.longitude);
-                        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
-
-                        const count = Number(territory.total || 0);
-                        const marker = L.circleMarker([lat, lon], {
-                            radius: this.getTerritoryRadius(count, max),
-                            color: '#93c5fd',
-                            weight: 4,
-                            fillColor: this.getTerritoryColor(count, max),
-                            fillOpacity: 0.72,
-                            opacity: 1,
-                        }).addTo(this.bubblesLayer);
-
-                        marker.on({
-                            mouseover: event => {
-                                event.target.setStyle({ fillOpacity: 0.95, color: '#38bdf8', weight: 6 });
-                                event.target.bringToFront();
-                            },
-                            mouseout: event => {
-                                event.target.setStyle({ color: '#93c5fd', fillOpacity: 0.72, weight: 4 });
-                            },
+                            bounds.push([lat, lon]);
                         });
 
-                        marker.bindTooltip(this.territoryTooltip(territory), {
-                            sticky: true,
-                            className: 'territory-map-tooltip',
-                            opacity: 1,
-                        });
+                        if (bounds.length === 1) {
+                            this.map.setView(bounds[0], 8);
+                        } else if (bounds.length > 1) {
+                            this.map.fitBounds(bounds, { padding: [48, 48], maxZoom: 8 });
+                        }
+                    },
 
-                        bounds.push([lat, lon]);
-                    });
+                    territoryTooltip(territory) {
+                        const events = (territory.events || [])
+                            .map(event => `
+                                <div class="flex items-center justify-between gap-4">
+                                    <span class="text-gray-600">${this.escapeHtml(event.label)}</span>
+                                    <span class="font-semibold text-gray-900">${event.total}</span>
+                                </div>
+                            `)
+                            .join('');
 
-                    if (bounds.length === 1) {
-                        this.map.setView(bounds[0], 8);
-                    } else if (bounds.length > 1) {
-                        this.map.fitBounds(bounds, { padding: [48, 48], maxZoom: 8 });
-                    }
-                },
-
-                territoryTooltip(territory) {
-                    const events = (territory.events || [])
-                        .map(event => `
-                            <div class="flex items-center justify-between gap-4">
-                                <span class="text-gray-600">${this.escapeHtml(event.label)}</span>
-                                <span class="font-semibold text-gray-900">${event.total}</span>
+                        return `
+                            <div class="min-w-[220px] p-2">
+                                <div class="font-bold text-gray-950">${this.escapeHtml(territory.nom_territoire)}</div>
+                                <div class="mt-1 text-xs text-gray-500">${this.escapeHtml(territory.nom_province || '')}</div>
+                                <div class="mt-3 flex items-baseline justify-between border-t border-gray-100 pt-2">
+                                    <span class="text-xs uppercase tracking-wide text-gray-500">Total incidents</span>
+                                    <span class="text-xl font-black text-gray-950">${territory.total}</span>
+                                </div>
+                                <div class="mt-2 space-y-1 border-t border-gray-100 pt-2">
+                                    ${events || '<div class="text-gray-500">Aucun type renseigné</div>'}
+                                </div>
                             </div>
-                        `)
-                        .join('');
+                        `;
+                    },
 
-                    return `
-                        <div class="min-w-[220px] p-2">
-                            <div class="font-bold text-gray-950">${this.escapeHtml(territory.nom_territoire)}</div>
-                            <div class="mt-1 text-xs text-gray-500">${this.escapeHtml(territory.nom_province || '')}</div>
-                            <div class="mt-3 flex items-baseline justify-between border-t border-gray-100 pt-2">
-                                <span class="text-xs uppercase tracking-wide text-gray-500">Total incidents</span>
-                                <span class="text-xl font-black text-gray-950">${territory.total}</span>
-                            </div>
-                            <div class="mt-2 space-y-1 border-t border-gray-100 pt-2">
-                                ${events || '<div class="text-gray-500">Aucun type renseigné</div>'}
-                            </div>
-                        </div>
-                    `;
-                },
-
-                escapeHtml(value) {
-                    return String(value ?? '')
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/"/g, '&quot;')
-                        .replace(/'/g, '&#039;');
-                },
+                    escapeHtml(value) {
+                        return String(value ?? '')
+                            .replace(/&/g, '&amp;')
+                            .replace(/</g, '&lt;')
+                            .replace(/>/g, '&gt;')
+                            .replace(/"/g, '&quot;')
+                            .replace(/'/g, '&#039;');
+                    },
+                };
             };
-        }
-    </script>
+        </script>
+    @endassets
 </div>

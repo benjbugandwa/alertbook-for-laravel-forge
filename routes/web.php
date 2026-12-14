@@ -99,6 +99,9 @@ Route::middleware(['auth', 'active', 'role:superadmin'])->group(function () {
     Route::get('/users', UsersIndex::class)->name('users.index');
     Route::get('/auteurs', \App\Livewire\Pages\Auteurs\Index::class)->name('auteurs.index');
     Route::get('/assignations-moniteurs', MonitorAssignmentsIndex::class)->name('monitor-assignments.index');
+    Route::get('/rapports/performance', \App\Livewire\Pages\Reports\PerformanceReport::class)->name('reports.performance');
+    Route::get('/rapports/performance/pdf', [\App\Http\Controllers\PerformanceReportController::class, 'download'])
+        ->name('reports.performance.pdf');
 });
 
 /*

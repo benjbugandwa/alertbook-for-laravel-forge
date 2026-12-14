@@ -29,6 +29,8 @@ class Dashboard extends Component
 
     public array $territoires = [];
 
+    private bool $shouldDispatchChartUpdate = false;
+
     public function mount(): void
     {
         $user = Auth::user();
@@ -75,11 +77,18 @@ class Dashboard extends Component
         }
 
         $this->selectedTerritoire = '';
+        $this->shouldDispatchChartUpdate = true;
+    }
+
+    public function updatedSelectedTerritoire(): void
+    {
+        $this->shouldDispatchChartUpdate = true;
     }
 
     public function setDays(int $days): void
     {
         $this->days = max(7, min($days, 365));
+        $this->shouldDispatchChartUpdate = true;
     }
 
     public function render()
@@ -319,7 +328,7 @@ class Dashboard extends Component
             ];
         }, self::emptyOperationalKpis());
 
-        $byOrganisation = self::rememberDashboard('dashboard_inc_by_org_'.$scopeSuffix, function () use ($provinceScope, $territoireScope, $days) {
+        $byOrganisation = self::rememberDashboard(self::INCIDENT_CACHE_VERSION.'_dashboard_inc_by_org_'.$scopeSuffix, function () use ($provinceScope, $territoireScope, $days) {
             if (
                 ! self::tableHasColumns('users', ['id', 'org_id'])
                 || ! self::tableHasColumns('organisations', ['id', 'org_sigle', 'org_name'])
@@ -327,7 +336,7 @@ class Dashboard extends Component
                 return collect();
             }
 
-            $organisationLabel = "COALESCE(organisations.org_sigle, organisations.org_name, 'Non renseignee')";
+            $organisationLabel = "COALESCE(NULLIF(TRIM(organisations.org_sigle), ''), NULLIF(TRIM(organisations.org_name), ''), 'Non renseignee')";
             $q = DB::table('incidents')
                 ->leftJoin('users', 'incidents.created_by', '=', 'users.id')
                 ->leftJoin('organisations', 'users.org_id', '=', 'organisations.id')
@@ -390,6 +399,11 @@ class Dashboard extends Component
             fn () => $slaService->summary($provinceScope, $territoireScope),
             self::emptySlaSummary()
         );
+
+        if ($this->shouldDispatchChartUpdate) {
+            $this->dispatch('dashboard-charts-updated', chart: $chart);
+            $this->shouldDispatchChartUpdate = false;
+        }
 
         return view('livewire.pages.dashboard', [
             'chart' => $chart,

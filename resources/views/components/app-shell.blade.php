@@ -40,6 +40,7 @@
             'items' => [
                 ['label' => 'Exporter', 'href' => route('exports.index'), 'active' => 'exports.*', 'icon' => 'file-spreadsheet'],
                 ['label' => 'Analyses', 'href' => route('analyses.index'), 'active' => 'analyses.*', 'icon' => 'chart-no-axes-combined'],
+                ['label' => 'Rapport de performance', 'href' => route('reports.performance'), 'active' => 'reports.performance*', 'icon' => 'award', 'visible' => $isSuperadmin],
             ],
         ],
     ];
